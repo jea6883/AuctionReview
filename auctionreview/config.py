@@ -10,6 +10,8 @@ from pathlib import Path
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 DATA_DIR = PROJECT_ROOT / "data"
 CACHE_DIR = DATA_DIR / "cache"
+DCAD_DIR = DATA_DIR / "dcad"            # bulk appraisal-roll archives
+DCAD_CACHE_DIR = DATA_DIR / "dcad_cache"  # per-account extracted records
 
 
 def _load_dotenv() -> None:
@@ -42,6 +44,33 @@ USER_AGENT = "AuctionReview/0.1 (personal due-diligence research tool)"
 # --- Optional enrichment -----------------------------------------------------
 # https://www.rentcast.io/api — free tier: 50 requests/month
 RENTCAST_API_KEY = os.environ.get("RENTCAST_API_KEY", "")
+
+# --- Dallas CAD (DCAD) bulk appraisal roll -----------------------------------
+# DCAD has no API and its robots.txt disallows /Acct* record pages, so we use
+# the published bulk data products instead: one ~200 MB download per month.
+DCAD_ENABLED = os.environ.get("AR_DCAD_ENABLED", "1").strip().lower() not in ("0", "false", "no")
+DCAD_DATA_PRODUCTS_URL = "https://www.dallascad.org/DataProducts.aspx"
+# Datasets to merge, in precedence order. 'certified' carries market values
+# (the in-progress roll has none); 'current' has fresher ownership and covers
+# accounts the certified roll misses. First dataset to supply a field wins.
+DCAD_DATASETS = [s for s in os.environ.get("AR_DCAD_DATASETS", "certified,current").split(",") if s.strip()]
+DCAD_TTL_DAYS = float(os.environ.get("AR_DCAD_TTL_DAYS", "30"))   # roll updates monthly
+DCAD_DELAY_SECONDS = float(os.environ.get("AR_DCAD_DELAY", "1.0"))  # politeness delay
+
+# Buildability screen for vacant lots. ASSUMPTION, NOT A SOURCED LEGAL MINIMUM:
+# there is no single county-wide minimum lot size — every Dallas-area city sets
+# its own by zoning district, and the DCAD zoning label (surfaced as
+# `land_zoning`) is not reliably parseable into one. 5,000 sq ft is used as a
+# generic "plausibly buildable somewhere" floor; for reference, the most common
+# single-family district in the DCAD roll is "SINGLE FAMILY 7500 SQFT"
+# (~134k parcels), while many inner-city districts permit smaller lots.
+# Always confirm the actual district minimum with the city before bidding.
+DCAD_BUILDABLE_SQFT = float(os.environ.get("AR_DCAD_BUILDABLE_SQFT", "5000"))
+# Below this, a parcel reads as a sliver / drainage strip / alley remnant.
+DCAD_SLIVER_SQFT = float(os.environ.get("AR_DCAD_SLIVER_SQFT", "2000"))
+# Flag when the current CAD market value diverges from the frozen adjudged
+# value by at least this ratio in either direction.
+DCAD_VALUE_DIVERGENCE = float(os.environ.get("AR_DCAD_VALUE_DIVERGENCE", "1.5"))
 
 # --- Underwriting assumptions (tune to your strategy) -------------------------
 # Discount applied to assessed/adjudged value to estimate quick-sale price of a

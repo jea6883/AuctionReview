@@ -113,6 +113,7 @@ TEMPLATE = r"""<title>__TITLE__</title>
     <label>Min score <input id="fScore" type="range" min="0" max="100" value="0" step="5">
       <span id="fScoreV">0</span></label>
     <label><input id="fUpcoming" type="checkbox"> scheduled sale only</label>
+    <label><input id="fConflict" type="checkbox"> CAD/class redemption conflict</label>
     <input id="fSearch" type="search" placeholder="Search address, cause #, account…">
     <span class="count" id="count"></span>
   </div>
@@ -124,18 +125,23 @@ TEMPLATE = r"""<title>__TITLE__</title>
       <th data-k="sale_type">Sale <span class="dir"></span></th>
       <th data-k="sale_date">Sale date <span class="dir"></span></th>
       <th data-k="minimum_bid" class="num">Min bid <span class="dir"></span></th>
-      <th data-k="assessed_value" class="num">Assessed <span class="dir"></span></th>
+      <th data-k="assessed_value" class="num">Adjudged <span class="dir"></span></th>
+      <th data-k="dcad_value" class="num">CAD value <span class="dir"></span></th>
       <th data-k="equity_ratio" class="num">Equity× <span class="dir"></span></th>
+      <th data-k="land_sqft" class="num">Lot sq ft <span class="dir"></span></th>
       <th data-k="redemption">Redemption <span class="dir"></span></th>
       <th data-k="risk">Risk <span class="dir"></span></th>
     </tr></thead>
     <tbody id="tbody"></tbody>
   </table></div>
-  <p class="disclaimer">Not legal, tax, or investment advice. Redemption periods are
-  inferred from PTAD class codes — the controlling fact is the exemption status on the
-  appraisal-district record. Deed is without warranty (Tex. Tax Code §34.01); obtain the
-  §34.015 bidder statement before sale day. Estimated rents/values are heuristics until
-  replaced by comps or an AVM.</p>
+  <p class="disclaimer">Not legal, tax, or investment advice. Redemption periods come from the
+  DCAD exemption record where one was matched (basis is shown per property) and otherwise are
+  inferred from PTAD class codes; note that §34.21 tests homestead/ag status as of the date the
+  tax SUIT was filed, while the CAD data here is the current roll — verify the exemption history
+  before relying on it. The "buildable signal" uses a configurable square-footage assumption, not
+  a sourced zoning minimum; confirm the district minimum lot area with the city. Deed is without
+  warranty (Tex. Tax Code §34.01); obtain the §34.015 bidder statement before sale day. Estimated
+  rents/values are heuristics until replaced by comps or an AVM.</p>
 </div>
 <script>
 const DATA = __DATA__;
@@ -155,11 +161,15 @@ function tiles(rows){
   const eq = rows.map(p=>p.metrics.equity_ratio).filter(x=>x>0).sort((a,b)=>a-b);
   const med = eq.length? eq[Math.floor(eq.length/2)] : 0;
   const strong = rows.filter(p=>p.score>=70).length;
+  const cadN = rows.filter(p=>p.dcad).length;
+  const conflict = rows.filter(p=>p.redemption.contradicts_class).length;
   document.getElementById("tiles").innerHTML = [
     [rows.length.toLocaleString(), "properties in view"],
     [upcoming.length.toLocaleString(), "with a scheduled sale"],
     [strong.toLocaleString(), "score ≥ 70"],
     [med.toFixed(2)+"×", "median equity ratio"],
+    [cadN.toLocaleString(), "with a DCAD record"],
+    [conflict.toLocaleString(), "CAD/class redemption conflicts"],
     [fmt$(rows.reduce((s,p)=>s+p.metrics.minimum_bid,0)), "total minimum bids"],
   ].map(([v,l])=>`<div class="tile"><div class="v">${v}</div><div class="l">${l}</div></div>`).join("");
 }
@@ -173,6 +183,8 @@ const keyFns = {
   score: p=>p.score, address: p=>p._addr, class_label: p=>p.class_label,
   sale_type: p=>p.sale_type, sale_date: p=>p._saleTs ?? -Infinity,
   minimum_bid: p=>p.metrics.minimum_bid, assessed_value: p=>p.metrics.assessed_value,
+  dcad_value: p=>p.metrics.dcad_market_value ?? -Infinity,
+  land_sqft: p=>p.metrics.land_sqft ?? -Infinity,
   equity_ratio: p=>p.metrics.equity_ratio, redemption: p=>p.redemption.period,
   risk: p=>p._high*10+p._med,
 };
@@ -181,10 +193,12 @@ function filtered(){
   const t = sels.type.value, c = sels.cls.value,
         s = +document.getElementById("fScore").value,
         up = document.getElementById("fUpcoming").checked,
+        cf = document.getElementById("fConflict").checked,
         q = document.getElementById("fSearch").value.trim().toLowerCase();
   return DATA.filter(p =>
     (!t || p.sale_type===t) && (!c || p.class_label===c) && p.score>=s &&
     (!up || (p._saleTs && p._saleTs >= Date.now()-86400000)) &&
+    (!cf || p.redemption.contradicts_class) &&
     (!q || p._search.includes(q)));
 }
 
@@ -209,6 +223,33 @@ function detailHTML(p){
   }
 
   const profitCls = m.est_profit_quick_sale >= 0 ? "pos" : "neg";
+  const d = p.dcad;
+  const yesno = v => v ? "<b>YES</b>" : "no";
+  const cad = !d ? `<div class="dcard"><h3>DCAD record</h3><p style="color:var(--muted)">
+      No DCAD appraisal-roll record matched account ${esc(p.account_nbr)} — every field below the
+      adjudged value is unverified. Drop a row in <code>data/dcad/manual/*.csv</code> to fill it in
+      by hand.</p></div>`
+    : `<div class="dcard"><h3>DCAD record</h3><dl class="kv">
+      <div><dt>Current market value</dt><dd>${m.dcad_market_value==null?"—":fmt$(m.dcad_market_value)}
+        ${m.dcad_market_value_year?`<span class="pill">${esc(m.dcad_market_value_year)}</span>`:""}
+        ${m.dcad_value_ratio?` · ${m.dcad_value_ratio.toFixed(2)}× the adjudged value`:""}</dd></div>
+      <div><dt>Equity× on CAD value</dt><dd>${m.current_equity_ratio==null?"—":m.current_equity_ratio.toFixed(2)+"×"}</dd></div>
+      <div><dt>Land size</dt><dd>${m.land_sqft==null
+          ? (d.land_area_raw?`${Math.round(d.land_area_raw).toLocaleString()} ${esc(d.land_area_uom||"")} (unit unconfirmed)`:"—")
+          : `${Math.round(m.land_sqft).toLocaleString()} sq ft${m.land_acres?` · ${m.land_acres.toFixed(3)} ac`:""}`}</dd></div>
+      <div><dt>Buildable signal</dt><dd>${esc(m.buildable_signal||"—")}
+        <span class="pill">threshold is an assumption</span></dd></div>
+      <div><dt>Zoning (CAD label)</dt><dd style="font-size:12px">${esc(d.land_zoning||"—")}</dd></div>
+      <div><dt>Homestead exemption</dt><dd>${yesno(d.homestead_exemption)}${d.homestead_eff_date?` (eff. ${esc(d.homestead_eff_date)})`:""}</dd></div>
+      <div><dt>Ag / open-space</dt><dd>${yesno(d.ag_exemption)}</dd></div>
+      <div><dt>All exemptions</dt><dd>${esc((d.exemptions||[]).join(", ")||"none")}</dd></div>
+      <div><dt>Year built</dt><dd>${d.year_built||"— (no structure on record)"}</dd></div>
+      <div><dt>Living area</dt><dd>${d.living_area_sqft?d.living_area_sqft.toLocaleString()+" sq ft":"—"}</dd></div>
+      <div><dt>Owner of record</dt><dd>${esc(d.owner_name||"—")}</dd></div>
+      <div><dt>Deed transfer</dt><dd>${esc(d.deed_transfer_date||"—")}</dd></div>
+      <div><dt>CAD legal</dt><dd style="font-size:12px">${esc(d.dcad_legal_desc||"—")}</dd></div>
+      <div><dt>Source</dt><dd>${esc(d.dcad_source||"—")} bulk roll</dd></div>
+    </dl></div>`;
   return `<div class="dgrid">
     <div class="dcard"><h3>Economics</h3><dl class="kv">
       <div><dt>Assessed / adjudged value</dt><dd>${fmt$(m.assessed_value)}</dd></div>
@@ -220,7 +261,9 @@ function detailHTML(p){
       <div><dt>Est. monthly rent</dt><dd>${m.est_monthly_rent?fmt$(m.est_monthly_rent):"n/a (unimproved)"}</dd></div>
       <div><dt>Gross rental yield</dt><dd>${m.gross_rental_yield?(m.gross_rental_yield*100).toFixed(1)+"%":"—"}</dd></div>
       <div><dt>If redeemed year 1</dt><dd class="pos">+${fmt$(r.redeem_yr1_profit)} (25% premium)</dd></div>
-      <div><dt>Redemption period</dt><dd>${esc(r.period)} · likelihood ${esc(r.likelihood)}</dd></div>
+      <div><dt>Redemption period</dt><dd>${esc(r.period)} · likelihood ${esc(r.likelihood)}<br>
+        <span style="color:var(--ink-2);font-size:12px">basis: ${esc(r.basis||"class code (inferred)")}${
+          r.contradicts_class?` — <b>conflicts with the class-code guess of ${esc(r.class_period)}</b>`:""}</span></dd></div>
     </dl>
     <h3 style="margin-top:14px">Case</h3><dl class="kv">
       <div><dt>Cause</dt><dd>${esc(p.cause_nbr)} (court ${esc(p.court_nbr||"—")})</dd></div>
@@ -230,6 +273,7 @@ function detailHTML(p){
       <div><dt>Legal</dt><dd style="font-size:12px">${esc(p.legal_desc_s||"")}</dd></div>
     </dl>
     <p>${links.join(" · ")}</p></div>
+    ${cad}
     <div class="dcard"><h3>Risk flags</h3>${flags}</div>
     <div class="dcard"><h3>Due-diligence checklist</h3><ul class="chk">${chk}</ul></div>
   </div>`;
@@ -255,13 +299,15 @@ function render(){
       <td>${p.sale_date_only ? esc(p.sale_date_only) : "—"}</td>
       <td class="num">${fmt$(p.metrics.minimum_bid)}</td>
       <td class="num">${fmt$(p.metrics.assessed_value)}</td>
+      <td class="num">${p.metrics.dcad_market_value==null?"—":fmt$(p.metrics.dcad_market_value)}</td>
       <td class="num">${p.metrics.equity_ratio.toFixed(2)}</td>
-      <td>${esc(p.redemption.period)}</td>
+      <td class="num">${p.metrics.land_sqft==null?"—":Math.round(p.metrics.land_sqft).toLocaleString()}</td>
+      <td>${esc(p.redemption.period)}${p.redemption.contradicts_class?` <span class="pill" title="CAD exemption record disagrees with the class-code guess">CAD conflict</span>`:""}</td>
       <td>${risk}</td>
-    </tr>` + (open===p.uid ? `<tr class="detail"><td colspan="10">${detailHTML(p)}</td></tr>` : "");
+    </tr>` + (open===p.uid ? `<tr class="detail"><td colspan="12">${detailHTML(p)}</td></tr>` : "");
   }).join("");
   document.getElementById("tbody").innerHTML = html ||
-    `<tr><td colspan="10" style="text-align:center;color:var(--muted);padding:32px">No properties match the filters.</td></tr>`;
+    `<tr><td colspan="12" style="text-align:center;color:var(--muted);padding:32px">No properties match the filters.</td></tr>`;
 }
 
 document.querySelectorAll("th").forEach(th=>th.addEventListener("click",()=>{
@@ -274,7 +320,7 @@ document.getElementById("tbody").addEventListener("click",e=>{
   const tr = e.target.closest("tr.row"); if (!tr) return;
   const uid = +tr.dataset.uid; open = (open===uid)? null : uid; render();
 });
-for (const id of ["fType","fClass","fUpcoming","fSearch"])
+for (const id of ["fType","fClass","fUpcoming","fConflict","fSearch"])
   document.getElementById(id).addEventListener("input",render);
 document.getElementById("fScore").addEventListener("input",e=>{
   document.getElementById("fScoreV").textContent=e.target.value; render();});
@@ -289,7 +335,7 @@ def _slim(p: dict) -> dict:
             "case_style", "judgment_date", "account_nbr", "prop_address_one",
             "prop_city", "prop_zipcode", "school_district", "class_code",
             "legal_desc_s", "geometry", "metrics", "redemption", "flags", "score",
-            "class_group", "class_label", "checklist"]
+            "class_group", "class_label", "checklist", "dcad"]
     return {k: p.get(k) for k in keep}
 
 

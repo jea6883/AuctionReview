@@ -18,14 +18,17 @@ to any Texas tax-foreclosure sale.
 - 👤 Street View + physical drive-by: occupancy, condition, roof, boarded
   windows, fire damage, demolition notices, illegal dumping
 - 🤖 Flag: **no situs address** (often unbuildable remnants / slivers)
+- 🤖 DCAD land size (sq ft / acres) + zoning label, and a buildable-size signal
+  for vacant lots — threshold is a configurable **assumption**, not a sourced
+  district minimum; confirm the real minimum lot area with the city 👤
 
 ## 2. Valuation — "what is it worth if I end up with title?"
 
 - 🤖 Adjudged/assessed value vs. minimum bid → **equity ratio** (the core screen)
 - 🤖 Estimated quick-sale value (configurable discount for a no-warranty,
   no-title-insurance deed — default 65% of assessed)
-- 👤 Pull the **current** DCAD record — the LGBS value is frozen at judgment and
-  can be years stale
+- 🤖 Current DCAD market value pulled from the bulk appraisal roll and shown
+  beside the frozen adjudged value; flagged when they diverge ≥1.5× either way
 - 👤 Independent comps: NTREIS/MLS comparables, or RentCast/ATTOM AVM
 - 🤖 Flag: **assessed value < $10k** (sliver / drainage strip / landlocked risk)
 - 🤖 Flag: **judgment older than 3 years** (stale value, accrued taxes)
@@ -76,9 +79,12 @@ Tex. Tax Code §34.21:
 | Residence homestead, ag-use land, mineral interest | **2 years** from deed recording | 25% yr 1 / 50% yr 2 |
 | Everything else | **180 days** | 25% |
 
-- 🤖 Redemption period inferred from class code + legal description
-- 👤 **Controlling fact**: exemption status on the CAD record as of the judgment
-  date — verify, don't trust the class code
+- 🤖 Redemption period taken from the **DCAD exemption record** (homestead /
+  ag), falling back to class code + legal description when no CAD record
+  matched; flagged whenever the CAD answer contradicts the class-code guess
+- 👤 **Controlling fact**: exemption status as of the date the tax **suit was
+  filed**. The tool reads the *current* roll, so confirm the exemption history
+  with DCAD before relying on a 180-day period
 - 🤖 Redemption likelihood score (improved residential + big equity cushion =
   likely redeemed; struck-off vacant slivers = almost never)
 - 🤖 Redemption economics: redemption is a *good* outcome — statutory 25%/50%

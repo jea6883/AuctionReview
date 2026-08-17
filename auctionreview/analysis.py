@@ -92,7 +92,24 @@ def redemption_analysis(prop: dict, metrics: dict) -> dict:
     group = _class_group(prop.get("class_code", ""))
     legal = (prop.get("legal_desc_l", "") or "").upper()
 
-    long_period = group in LONG_REDEMPTION_CLASSES or "MINERAL" in legal
+    class_long = group in LONG_REDEMPTION_CLASSES or "MINERAL" in legal
+    long_period = class_long
+    basis = "class code (inferred)"
+    contradicts = False
+    cad_homestead = cad_ag = None
+
+    # §34.21(g)(4) points "residence homestead" at §11.13, so the CAD exemption
+    # record — not the PTAD class code — is the legally controlling fact. A
+    # mineral interest is 2 years under §34.21(a) regardless of exemptions.
+    dcad = prop.get("dcad") or None
+    if dcad:
+        cad_homestead = bool(dcad.get("homestead_exemption"))
+        cad_ag = bool(dcad.get("ag_exemption"))
+        cad_long = cad_homestead or cad_ag or group == "G" or "MINERAL" in legal
+        contradicts = cad_long != class_long
+        long_period = cad_long
+        basis = "CAD exemption record (confirmed)"
+
     period = "2 years" if long_period else "180 days"
 
     # Owners (or heirs, or their lenders) redeem when the property is worth
@@ -128,6 +145,12 @@ def redemption_analysis(prop: dict, metrics: dict) -> dict:
         "reasons": reasons,
         "redeem_yr1_profit": round(bid * 0.25, 2),
         "redeem_yr2_profit": round(bid * 0.50, 2) if long_period else None,
+        "basis": basis,
+        "class_period": "2 years" if class_long else "180 days",
+        "cad_homestead": cad_homestead,
+        "cad_ag": cad_ag,
+        "cad_homestead_date": (dcad or {}).get("homestead_eff_date"),
+        "contradicts_class": contradicts,
     }
 
 
@@ -154,7 +177,7 @@ def deal_metrics(prop: dict) -> dict:
     est_rent = round(value * config.RENT_RATIO_MONTHLY, 2) if group in IMPROVED_RESIDENTIAL else 0.0
     gross_yield = round((est_rent * 12) / all_in, 4) if est_rent and all_in else None
 
-    return {
+    out = {
         "assessed_value": value,
         "minimum_bid": min_bid,
         "equity_ratio": round(value / min_bid, 2) if min_bid else 0.0,
@@ -168,16 +191,58 @@ def deal_metrics(prop: dict) -> dict:
         "gross_rental_yield": gross_yield,
     }
 
+    # --- DCAD overlay: every field optional, all additive ---------------------
+    # The adjudged value above is frozen at the judgment date; the CAD figure is
+    # the current roll. Both are reported; the adjudged value keeps driving the
+    # existing metrics so scores stay comparable across runs.
+    dcad = prop.get("dcad") or None
+    out["dcad_market_value"] = None
+    out["dcad_market_value_year"] = None
+    out["dcad_value_ratio"] = None
+    out["current_equity_ratio"] = None
+    out["land_sqft"] = None
+    out["land_acres"] = None
+    out["buildable_signal"] = None
+    if dcad:
+        current = dcad.get("market_value")
+        out["dcad_market_value"] = current
+        out["dcad_market_value_year"] = dcad.get("market_value_year")
+        if current and value:
+            out["dcad_value_ratio"] = round(current / value, 2)
+        if current and min_bid:
+            out["current_equity_ratio"] = round(current / min_bid, 2)
+        out["land_sqft"] = dcad.get("land_sqft")
+        out["land_acres"] = dcad.get("land_acres")
+        out["buildable_signal"] = _buildable_signal(dcad.get("land_sqft"))
+    return out
+
+
+def _buildable_signal(land_sqft: float | None) -> str:
+    """Coarse size screen for vacant lots.
+
+    Thresholds are configurable assumptions, not sourced zoning minimums —
+    see config.DCAD_BUILDABLE_SQFT. The raw square footage is always reported
+    alongside so the number can be checked against the actual district.
+    """
+    if not land_sqft:
+        return "UNKNOWN"
+    if land_sqft < config.DCAD_SLIVER_SQFT:
+        return "SLIVER"
+    if land_sqft < config.DCAD_BUILDABLE_SQFT:
+        return "BELOW_THRESHOLD"
+    return "MEETS_THRESHOLD"
+
 
 # ---------------------------------------------------------------------------
 # Risk flags
 # ---------------------------------------------------------------------------
 
-def risk_flags(prop: dict, metrics: dict) -> list[dict]:
+def risk_flags(prop: dict, metrics: dict, redemption: dict | None = None) -> list[dict]:
     flags: list[dict] = []
     group = _class_group(prop.get("class_code", ""))
     legal = (prop.get("legal_desc_l", "") or "").upper()
     value = metrics["assessed_value"]
+    dcad = prop.get("dcad") or None
 
     def flag(severity, code, label, detail):
         flags.append({"severity": severity, "code": code, "label": label, "detail": detail})
@@ -195,10 +260,19 @@ def risk_flags(prop: dict, metrics: dict) -> list[dict]:
              "Often a sliver, drainage strip, easement remnant, or landlocked tract. Pull the plat before bidding.")
 
     if group in ("C1", "C2") or group.startswith("D"):
+        size = ""
+        if metrics.get("land_sqft"):
+            acres = metrics.get("land_acres")
+            size = (f" DCAD land size {metrics['land_sqft']:,.0f} sq ft"
+                    + (f" ({acres:.3f} ac)." if acres else "."))
         flag("medium", "VACANT_LAND", "Vacant / unimproved land",
-             "No rental income. Verify legal access, utilities, zoning, floodplain, and buildability.")
+             "No rental income. Verify legal access, utilities, zoning, floodplain, "
+             "and buildability." + size)
 
-    if group in IMPROVED_RESIDENTIAL:
+    # The class-code homestead guess is only shown when the CAD record has not
+    # answered the question — once it has, the confirmed/contradiction flags
+    # below carry the information instead.
+    if group in IMPROVED_RESIDENTIAL and not dcad:
         flag("medium", "POSSIBLE_HOMESTEAD", "Possible homestead — 2-year redemption",
              "If owner-occupied: 2-year redemption (§34.21), likely occupied at sale "
              "(eviction via writ of possession, §33.51), and title insurance is "
@@ -237,6 +311,87 @@ def risk_flags(prop: dict, metrics: dict) -> list[dict]:
     if prop.get("_detail_error"):
         flag("high", "DATA_INCOMPLETE", "Detail record unavailable",
              "Full judgment data could not be fetched; re-run before relying on this analysis.")
+
+    # --- DCAD-derived flags (all skipped when there is no CAD record) --------
+    if dcad:
+        red = redemption or {}
+        if dcad.get("homestead_exemption"):
+            flag("medium" if red.get("class_period") == "2 years" else "high",
+                 "CAD_HOMESTEAD", "Homestead exemption on the CAD record — 2-year redemption",
+                 f"DCAD account {prop.get('account_nbr','')} carries a homestead exemption"
+                 + (f" (effective {dcad['homestead_eff_date']})" if dcad.get("homestead_eff_date") else "")
+                 + ". §34.21(g)(4) adopts the §11.13 residence-homestead definition, so this — "
+                   "not the class code — controls: 2-year redemption at a 25%/50% premium, and a "
+                   "2-year §33.54 limitations period. Note the statute tests status when the tax "
+                   "SUIT was filed; this is the current roll, so confirm the exemption history.")
+        if dcad.get("ag_exemption"):
+            flag("medium", "CAD_AG_EXEMPTION", "Ag / open-space appraisal on the CAD record",
+                 "Land in ag or open-space appraisal redeems in 2 years if the ch. 23 application "
+                 "was finally approved (§34.21(g)(1)). Ask DCAD whether the account is 1-d "
+                 "(Subchapter C — rollback triggers on SALE, §23.46(c)) or 1-d-1 (Subchapter D — "
+                 "rollback on change of use, §23.55). A 1-d rollback is 3 years of tax plus "
+                 "interest, secured by a fresh lien on the land you just bought.")
+        if red.get("contradicts_class"):
+            if red.get("period_long"):
+                flag("high", "REDEMPTION_LONGER_THAN_CLASS",
+                     "CAD contradicts the class code — redemption is LONGER than it looks",
+                     f"Class code suggests {red.get('class_period')}, but the CAD exemption record "
+                     "puts this at 2 years. Classic contiguous-lot homestead trap: a bare lot inside "
+                     "the owner's §11.13 homestead account redeems in 2 years, not 180 days. Your "
+                     "capital is locked roughly twice as long as the class code implies.")
+            else:
+                flag("medium", "REDEMPTION_SHORTER_THAN_CLASS",
+                     "CAD contradicts the class code — redemption may be SHORTER than it looks",
+                     f"Class code suggests {red.get('class_period')}, but the CAD record shows no "
+                     "homestead or ag exemption, which points to 180 days and a 1-year §33.54 bar "
+                     "— a materially better deal at the same price (a rental or already-vacant house). "
+                     "Caveat: §34.21 tests status when the SUIT was filed and this is the current "
+                     "roll, so verify the exemption history before relying on the shorter period.")
+
+        signal = metrics.get("buildable_signal")
+        if group in ("C1", "C2") or group.startswith("D"):
+            if signal == "SLIVER":
+                flag("high", "LOT_SLIVER", "Lot is very small — likely unbuildable remnant",
+                     f"DCAD land size {metrics['land_sqft']:,.0f} sq ft is under the "
+                     f"{config.DCAD_SLIVER_SQFT:,.0f} sq ft sliver threshold. Typically a drainage "
+                     "strip, alley sliver, or landlocked remnant. §34.0101 lets the county sell such "
+                     "parcels privately to an abutting owner — that is often the only exit.")
+            elif signal == "BELOW_THRESHOLD":
+                flag("medium", "LOT_BELOW_BUILDABLE", "Lot below the buildable-size assumption",
+                     f"DCAD land size {metrics['land_sqft']:,.0f} sq ft is under the configured "
+                     f"{config.DCAD_BUILDABLE_SQFT:,.0f} sq ft assumption"
+                     + (f"; DCAD zoning label: {dcad['land_zoning']}." if dcad.get("land_zoning") else ".")
+                     + " That threshold is an assumption, not a sourced minimum — confirm the actual "
+                       "district minimum lot area and replat requirements with the city.")
+            elif signal == "UNKNOWN":
+                flag("info", "LOT_SIZE_UNKNOWN", "CAD land size unavailable",
+                     "DCAD reports no usable land area for this account (missing, zero, or an "
+                     "unspecified unit of measure). Buildability cannot be screened — measure it "
+                     "on the DCAD map or the plat.")
+
+        ratio = metrics.get("dcad_value_ratio")
+        if ratio and ratio >= config.DCAD_VALUE_DIVERGENCE:
+            flag("info", "VALUE_UP_VS_JUDGMENT", "Current CAD value far above the adjudged value",
+                 f"DCAD {metrics['dcad_market_value']:,.0f} vs adjudged {value:,.0f} ({ratio:.1f}x). "
+                 "The adjudged value is frozen at the judgment date and understates the equity here; "
+                 "expect more competition, and more post-judgment tax than the frozen value implies.")
+        elif ratio and ratio <= (1 / config.DCAD_VALUE_DIVERGENCE):
+            flag("high", "VALUE_DOWN_VS_JUDGMENT", "Current CAD value far BELOW the adjudged value",
+                 f"DCAD {metrics['dcad_market_value']:,.0f} vs adjudged {value:,.0f} ({ratio:.2f}x). "
+                 "The equity ratio driving this score is computed on the stale adjudged value and is "
+                 "overstated. The property may have been demolished, damaged, or reappraised down.")
+
+        if dcad.get("total_exemption"):
+            flag("medium", "CAD_TOTAL_EXEMPTION", "Account is totally exempt on the CAD roll",
+                 "Usually government, church, or charity ownership — often already acquired by a "
+                 "taxing unit. Confirm who actually owns this before spending diligence time on it.")
+
+        if group in ("C1", "C2") and dcad.get("year_built"):
+            flag("medium", "CAD_IMPROVEMENT_ON_VACANT", "CAD shows a structure on a 'vacant' lot",
+                 f"Class code says vacant land, but DCAD records a structure built "
+                 f"{dcad['year_built']}"
+                 + (f" with {dcad['living_area_sqft']:,} sq ft of living area" if dcad.get("living_area_sqft") else "")
+                 + ". Expect an occupant, condition risk, and a possible homestead claim.")
 
     # Constants of the asset class — shown so nobody forgets them.
     flag("info", "NO_WARRANTY_DEED", "Deed without warranty",
@@ -294,10 +449,46 @@ def build_checklist(prop: dict, metrics: dict, flags: list[dict], redemption: di
         {"section": "Valuation", "status": "auto",
          "text": f"Assessed/adjudged value ${metrics['assessed_value']:,.0f} vs minimum bid "
                  f"${metrics['minimum_bid']:,.0f} — equity ratio {metrics['equity_ratio']:.2f}x"},
-        {"section": "Valuation", "status": "manual",
-         "text": f"Pull current DCAD record for account {acct}: verify market value, exemptions "
-                 "(homestead/ag flips redemption to 2 years), improvement details, and owner of record",
-         "link": "https://www.dallascad.org/SearchAcct.aspx"},
+    ]
+
+    dcad = prop.get("dcad") or None
+    if dcad:
+        bits = []
+        if metrics.get("dcad_market_value"):
+            year = metrics.get("dcad_market_value_year") or "current roll"
+            bits.append(f"market value ${metrics['dcad_market_value']:,.0f} ({year})")
+        if metrics.get("land_sqft"):
+            acres = metrics.get("land_acres")
+            bits.append(f"land {metrics['land_sqft']:,.0f} sq ft"
+                        + (f" ({acres:.3f} ac)" if acres else ""))
+        elif dcad.get("land_area_raw"):
+            bits.append(f"land {dcad['land_area_raw']:,.0f} {dcad.get('land_area_uom') or 'units'} (unit unconfirmed)")
+        if dcad.get("year_built"):
+            bits.append(f"built {dcad['year_built']}")
+        if dcad.get("living_area_sqft"):
+            bits.append(f"{dcad['living_area_sqft']:,} sq ft living area")
+        exempt = ", ".join(dcad.get("exemptions") or []) or "none"
+        bits.append(f"exemptions: {exempt}")
+        if dcad.get("owner_name"):
+            bits.append(f"owner of record: {dcad['owner_name']}")
+        items.append(
+            {"section": "Valuation", "status": "auto",
+             "text": "DCAD bulk roll — " + "; ".join(bits),
+             "link": "https://www.dallascad.org/SearchAcct.aspx"})
+        items.append(
+            {"section": "Legal & Title", "status": "manual",
+             "text": f"Deed-records search on the CAD owner of record "
+                     f"\"{dcad.get('owner_name') or 'unknown'}\" for federal tax liens, abstracts of "
+                     "judgment, and municipal/code liens",
+             "link": "https://dallas.tx.publicsearch.us/"})
+    else:
+        items.append(
+            {"section": "Valuation", "status": "manual",
+             "text": f"Pull current DCAD record for account {acct}: verify market value, exemptions "
+                     "(homestead/ag flips redemption to 2 years), improvement details, and owner of record",
+             "link": "https://www.dallascad.org/SearchAcct.aspx"})
+
+    items += [
         {"section": "Valuation", "status": "manual",
          "text": "Run comps (NTREIS/MLS or RentCast) — assessed value is not market value; "
                  "confirm ARV and quick-sale value independently"},
@@ -329,9 +520,17 @@ def build_checklist(prop: dict, metrics: dict, flags: list[dict], redemption: di
          "text": f"Estimated redemption period: {redemption['period']} "
                  f"(likelihood of redemption: {redemption['likelihood']}); "
                  f"if redeemed in year 1 you receive a 25% premium ≈ ${redemption['redeem_yr1_profit']:,.0f}"},
-        {"section": "Redemption", "status": "manual",
-         "text": "Confirm homestead/ag exemption status on CAD as of judgment date — this, not the class code, "
-                 "legally controls whether redemption is 2 years or 180 days"},
+        {"section": "Redemption",
+         "status": "auto" if redemption.get("cad_homestead") is not None else "manual",
+         "text": (f"CAD exemption record checked: homestead="
+                  f"{'YES' if redemption.get('cad_homestead') else 'no'}, "
+                  f"ag={'YES' if redemption.get('cad_ag') else 'no'} → {redemption['period']}"
+                  + (f" (class code alone suggested {redemption['class_period']} — CONFLICT, "
+                     "verify exemption status as of the suit-filing date)"
+                     if redemption.get("contradicts_class") else "")
+                  ) if redemption.get("cad_homestead") is not None else
+                 ("Confirm homestead/ag exemption status on CAD as of judgment date — this, not the class code, "
+                  "legally controls whether redemption is 2 years or 180 days")},
         # --- Money ---
         {"section": "Economics", "status": "auto",
          "text": f"All-in estimate ${metrics['all_in_cost']:,.0f} "
@@ -352,6 +551,11 @@ def build_checklist(prop: dict, metrics: dict, flags: list[dict], redemption: di
         items.append({"section": "Process", "status": "manual",
                       "text": "Struck-off property: submit a resale offer (can be below judgment amount) — "
                               "Dallas County Public Works Property Division (214) 653-7151"})
+    # Stable sort keeps each section contiguous for the report's grouped list,
+    # regardless of the order optional items were appended in.
+    order = {"Valuation": 0, "Physical": 1, "Legal & Title": 2,
+             "Redemption": 3, "Economics": 4, "Process": 5}
+    items.sort(key=lambda it: order.get(it["section"], 99))
     for item in items:
         item.setdefault("link", None)
     return items
@@ -364,7 +568,7 @@ def build_checklist(prop: dict, metrics: dict, flags: list[dict], redemption: di
 def analyze(prop: dict) -> dict:
     metrics = deal_metrics(prop)
     redemption = redemption_analysis(prop, metrics)
-    flags = risk_flags(prop, metrics)
+    flags = risk_flags(prop, metrics, redemption)
     score = deal_score(prop, metrics, flags)
     group = _class_group(prop.get("class_code", ""))
     return {

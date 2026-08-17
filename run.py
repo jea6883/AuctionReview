@@ -21,7 +21,7 @@ import json
 import sys
 from datetime import date
 
-from auctionreview import analysis, config, lgbs, report
+from auctionreview import analysis, config, dcad, lgbs, report
 
 
 def export_csv(props: list[dict], path) -> None:
@@ -31,16 +31,29 @@ def export_csv(props: list[dict], path) -> None:
     metric_cols = ["assessed_value", "minimum_bid", "equity_ratio",
                    "est_post_judgment_taxes", "all_in_cost", "est_quick_sale_value",
                    "est_profit_quick_sale", "est_monthly_rent", "gross_rental_yield"]
+    # DCAD enrichment — blank when the roll had no record for the account.
+    dcad_metric_cols = ["dcad_market_value", "dcad_value_ratio", "current_equity_ratio",
+                        "land_sqft", "land_acres", "buildable_signal"]
+    dcad_cols = ["homestead_exemption", "ag_exemption", "year_built",
+                 "living_area_sqft", "owner_name", "land_zoning"]
     with open(path, "w", newline="", encoding="utf-8-sig") as fh:
         w = csv.writer(fh)
-        w.writerow(cols + metric_cols + ["redemption_period", "redemption_likelihood",
-                                         "high_flags", "medium_flags", "flags"])
+        w.writerow(cols + metric_cols + dcad_metric_cols
+                   + ["dcad_" + c for c in dcad_cols]
+                   + ["redemption_period", "redemption_basis", "redemption_conflict",
+                      "redemption_likelihood", "high_flags", "medium_flags", "flags"])
         for p in props:
             m = p["metrics"]
+            r = p["redemption"]
+            d = p.get("dcad") or {}
             flags = p["flags"]
             w.writerow([p.get(c, "") for c in cols]
                        + [m.get(c, "") for c in metric_cols]
-                       + [p["redemption"]["period"], p["redemption"]["likelihood"],
+                       + [m.get(c) if m.get(c) is not None else "" for c in dcad_metric_cols]
+                       + [d.get(c) if d.get(c) is not None else "" for c in dcad_cols]
+                       + [r["period"], r.get("basis", ""),
+                          "YES" if r.get("contradicts_class") else "",
+                          r["likelihood"],
                           sum(1 for f in flags if f["severity"] == "high"),
                           sum(1 for f in flags if f["severity"] == "medium"),
                           "; ".join(f["code"] for f in flags if f["severity"] != "info")])
@@ -88,6 +101,9 @@ def main() -> int:
     ap.add_argument("--limit", type=int, default=None, help="cap properties (testing)")
     ap.add_argument("--no-details", action="store_true",
                     help="skip per-property detail fetch (faster, weaker analysis)")
+    ap.add_argument("--no-dcad", action="store_true",
+                    help="skip the DCAD appraisal-roll enrichment (land size, "
+                         "exemptions, current market value, owner)")
     args = ap.parse_args()
 
     config.DATA_DIR.mkdir(parents=True, exist_ok=True)
@@ -97,6 +113,10 @@ def main() -> int:
                            with_details=not args.no_details, limit=args.limit,
                            progress=lambda i, n: print(f"  details {i}/{n}"))
     print(f"  {len(props)} properties")
+
+    if config.DCAD_ENABLED and not args.no_dcad:
+        print("Enriching from the DCAD appraisal roll ...")
+        dcad.enrich(props, progress=lambda i, n: print(f"  dcad {i}/{n}"))
 
     analyzed = sorted((analysis.analyze(p) for p in props),
                       key=lambda p: p["score"], reverse=True)
