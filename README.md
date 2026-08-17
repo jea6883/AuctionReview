@@ -37,6 +37,7 @@ underwriting rules engine over each one, and produces an interactive dashboard
 run.py --limit 25            # quick test
 run.py --no-details          # skip detail fetches (fast, weaker analysis)
 run.py --no-dcad             # skip the DCAD appraisal-roll enrichment
+run.py --struck-off          # rank the county's resale inventory (§34.05)
 run.py --county "TARRANT COUNTY"
 ```
 
@@ -90,6 +91,27 @@ What it changes in the analysis:
 If DCAD is unreachable, the layout changes, or an account is missing, the run
 completes normally with those fields empty. Drop a CSV keyed on `account_nbr`
 into `data/dcad/manual/` to fill in accounts the roll does not carry.
+
+## Struck-off resale inventory
+
+Property that draws no bid at the auction is **struck off** to the taxing units
+and resold later by private or sealed bid — negotiated, not auctioned
+(Tex. Tax Code §34.05). `--struck-off` ranks that pile by the thing that
+matters most: whether the redemption clock has already run out.
+
+It has usually run out. The §34.21 period runs from the date the *taxing
+unit's* deed was filed, not the deed you will get, so on inventory that has sat
+a year or more you buy with no redemption risk at all. §34.05(i) also lets the
+units accept **less than the judgment amount**, so the posted figure is an
+asking price rather than a floor — `so_offer_anchor` in the CSV is a
+configurable opening-offer anchor (`AR_STRUCK_OFF_OFFER_RATIO`, default 40% of
+current CAD value). ⚠️ That ratio is an assumption, not a rule; §34.05(i) sets
+no floor at all.
+
+⚠️ The feed carries the struck-off **date**, but the clock legally starts when
+the taxing unit's **deed was filed**, some weeks later. Every deadline the tool
+prints is therefore an *earliest* estimate — confirm the recorded deed date in
+the county deed records before relying on an "EXPIRED" answer.
 
 ## Autonomous monthly runs
 

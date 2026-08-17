@@ -72,6 +72,15 @@ DCAD_SLIVER_SQFT = float(os.environ.get("AR_DCAD_SLIVER_SQFT", "2000"))
 # value by at least this ratio in either direction.
 DCAD_VALUE_DIVERGENCE = float(os.environ.get("AR_DCAD_VALUE_DIVERGENCE", "1.5"))
 
+# --- Struck-off / county resale inventory (Tex. Tax Code §34.05) --------------
+# Property that drew no bid at auction is struck off to the taxing units and
+# resold later by private or sealed bid, negotiated rather than auctioned.
+STRUCK_OFF_CONTACT = "Dallas County Public Works, Property Division — 214-653-7151"
+# Opening-offer anchor, as a fraction of current CAD market value. ASSUMPTION,
+# NOT A RULE: §34.05(i) sets no floor on a resale price, it only requires the
+# taxing units to consent. Tune this from what offers actually get accepted.
+STRUCK_OFF_OFFER_RATIO = float(os.environ.get("AR_STRUCK_OFF_OFFER_RATIO", "0.40"))
+
 # --- Underwriting assumptions (tune to your strategy) -------------------------
 # Discount applied to assessed/adjudged value to estimate quick-sale price of a
 # tax-deed property before quiet title / title insurance is available.

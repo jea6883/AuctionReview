@@ -10,6 +10,14 @@ Statutory grounding (verify against current law before bidding):
         * 180 DAYS for everything else
         Redemption premium owed to buyer: 25% of purchase price in year 1,
         50% in year 2 (homestead/ag/mineral), 25% within the 180-day window.
+  - Tex. Tax Code §34.05  — resale of property struck off to the taxing units:
+                            the §34.21 redemption period runs from the date the
+                            TAXING UNIT's deed was filed, and §34.05(i) lets the
+                            units accept less than the judgment amount.
+  - Tex. Tax Code §33.54  — limitation on actions attacking the sale: 1 year
+                            from the purchaser's deed being filed, 2 years if
+                            the property was homestead or ag when the tax suit
+                            was filed. Title insurance generally waits this out.
   - Tex. Tax Code §33.51  — writ of possession against occupants
   - 26 U.S.C. §7425       — IRS liens: federal 120-day redemption right;
                             an IRS lien survives unless the IRS was noticed
@@ -22,7 +30,7 @@ F1/F2 = commercial/industrial, G = minerals, J = utilities, M1 = mobile home).
 
 from __future__ import annotations
 
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 
 from . import config
 
@@ -231,6 +239,65 @@ def _buildable_signal(land_sqft: float | None) -> str:
     if land_sqft < config.DCAD_BUILDABLE_SQFT:
         return "BELOW_THRESHOLD"
     return "MEETS_THRESHOLD"
+
+
+# ---------------------------------------------------------------------------
+# Struck-off / county resale inventory  (Tex. Tax Code §34.05)
+# ---------------------------------------------------------------------------
+
+def struck_off_analysis(prop: dict, metrics: dict, redemption: dict) -> dict | None:
+    """Clock and pricing analysis for property held by the taxing units.
+
+    Property that drew no bid is struck off to the taxing units, who resell it
+    later by private or sealed bid rather than at the monthly auction. Two
+    things change materially versus buying at auction:
+
+    1. The §34.21 redemption period runs from the date the TAXING UNIT's deed
+       was filed — not from the deed you will get. On older inventory it has
+       usually already run out, so you buy without redemption risk.
+    2. §34.05(i) lets the taxing units accept less than the judgment amount,
+       so the posted figure is an asking price, not a floor.
+
+    ⚠️ The feed gives the struck-off DATE, which is when the property was
+    struck off at the auction — the taxing unit's deed is filed some weeks
+    later, and that filing is what actually starts the clock. Every deadline
+    below is therefore an EARLIEST estimate. Confirm the recorded deed date in
+    the county deed records before relying on an "expired" answer.
+    """
+    if prop.get("sale_type") != "STRUCK OFF" and not prop.get("struck_off_date"):
+        return None
+    struck = _parse_date(prop.get("struck_off_date"))
+    if not struck:
+        return None
+
+    today = date.today()
+    long_period = redemption["period_long"]
+
+    # §34.21(a)/(e) — 2 years for homestead/ag/mineral, 180 days otherwise.
+    redeem_deadline = struck + (timedelta(days=730) if long_period else timedelta(days=180))
+    # §33.54(a) — 1 year to attack the sale, 2 if homestead/ag at suit-filing.
+    # Note §33.54(a)(2)(B) says "appraised OR ELIGIBLE to be appraised" for ag,
+    # a wider test than §34.21 uses, so this can only be a lower bound.
+    limits_deadline = struck + (timedelta(days=730) if long_period else timedelta(days=365))
+
+    value = metrics.get("dcad_market_value") or metrics["assessed_value"]
+    struck_amt = _to_float(prop.get("struck_off_amt")) or metrics["minimum_bid"]
+
+    return {
+        "struck_off_date": struck.isoformat(),
+        "years_held": round((today - struck).days / 365.25, 1),
+        "asking": struck_amt,
+        # §34.05(i) imposes no floor — it only requires the taxing units to
+        # consent — so this is a negotiating anchor, not a rule. See config.
+        "offer_anchor": round(value * config.STRUCK_OFF_OFFER_RATIO, 2) if value else None,
+        "asking_over_value": round(struck_amt / value, 2) if value else None,
+        "redemption_deadline": redeem_deadline.isoformat(),
+        "redemption_expired": today > redeem_deadline,
+        "limitations_deadline": limits_deadline.isoformat(),
+        "limitations_expired": today > limits_deadline,
+        "dates_are_estimates": True,
+        "contact": config.STRUCK_OFF_CONTACT,
+    }
 
 
 # ---------------------------------------------------------------------------
@@ -575,6 +642,7 @@ def analyze(prop: dict) -> dict:
         **prop,
         "metrics": metrics,
         "redemption": redemption,
+        "struck_off": struck_off_analysis(prop, metrics, redemption),
         "flags": flags,
         "score": score,
         "class_group": group,

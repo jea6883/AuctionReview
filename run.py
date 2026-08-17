@@ -36,27 +36,72 @@ def export_csv(props: list[dict], path) -> None:
                         "land_sqft", "land_acres", "buildable_signal"]
     dcad_cols = ["homestead_exemption", "ag_exemption", "year_built",
                  "living_area_sqft", "owner_name", "land_zoning"]
+    # Struck-off resale clock — blank for anything not held by the taxing units.
+    so_cols = ["struck_off_date", "years_held", "asking", "offer_anchor",
+               "redemption_deadline", "redemption_expired",
+               "limitations_deadline", "limitations_expired"]
     with open(path, "w", newline="", encoding="utf-8-sig") as fh:
         w = csv.writer(fh)
         w.writerow(cols + metric_cols + dcad_metric_cols
                    + ["dcad_" + c for c in dcad_cols]
+                   + ["so_" + c for c in so_cols]
                    + ["redemption_period", "redemption_basis", "redemption_conflict",
                       "redemption_likelihood", "high_flags", "medium_flags", "flags"])
         for p in props:
             m = p["metrics"]
             r = p["redemption"]
             d = p.get("dcad") or {}
+            so = p.get("struck_off") or {}
             flags = p["flags"]
             w.writerow([p.get(c, "") for c in cols]
                        + [m.get(c, "") for c in metric_cols]
                        + [m.get(c) if m.get(c) is not None else "" for c in dcad_metric_cols]
                        + [d.get(c) if d.get(c) is not None else "" for c in dcad_cols]
+                       + [so.get(c) if so.get(c) is not None else "" for c in so_cols]
                        + [r["period"], r.get("basis", ""),
                           "YES" if r.get("contradicts_class") else "",
                           r["likelihood"],
                           sum(1 for f in flags if f["severity"] == "high"),
                           sum(1 for f in flags if f["severity"] == "medium"),
                           "; ".join(f["code"] for f in flags if f["severity"] != "info")])
+
+
+def struck_off_shortlist(props: list[dict], limit: int = 25) -> str:
+    """Rank the taxing units' resale inventory (Tex. Tax Code §34.05).
+
+    Ordered by whether the redemption clock has already run out, then by score.
+    Property whose §34.21 period has expired carries no redemption risk at all,
+    which is the whole appeal of buying out of this pile rather than at auction.
+    """
+    rows = [p for p in props if p.get("struck_off")]
+    if not rows:
+        return "No struck-off inventory in this run."
+    rows.sort(key=lambda p: (not p["struck_off"]["redemption_expired"],
+                             not p["struck_off"]["limitations_expired"],
+                             -p["score"]))
+
+    expired = sum(1 for p in rows if p["struck_off"]["redemption_expired"])
+    out = [f"Struck-off inventory — {len(rows)} properties, "
+           f"{expired} past the redemption deadline",
+           f"Negotiated sale, not auction. {config.STRUCK_OFF_CONTACT}",
+           "⚠️ Deadlines are estimated from the struck-off date; the clock legally",
+           "   starts when the taxing unit's DEED was filed. Verify in deed records.",
+           ""]
+    hdr = (f"{'sc':>3} {'asking':>9} {'CADval':>9} {'anchor':>9} {'sqft':>7} "
+           f"{'redeem':>7} {'limits':>7}  address")
+    out += [hdr, "-" * len(hdr)]
+    for p in rows[:limit]:
+        so, m = p["struck_off"], p["metrics"]
+        val = m.get("dcad_market_value") or m["assessed_value"]
+        sq = f"{m['land_sqft']:,.0f}" if m.get("land_sqft") else "?"
+        out.append(
+            f"{p['score']:>3} {so['asking']:>9,.0f} {val:>9,.0f} "
+            f"{(so['offer_anchor'] or 0):>9,.0f} {sq:>7} "
+            f"{'EXPIRED' if so['redemption_expired'] else so['redemption_deadline'][:7]:>7} "
+            f"{'EXPIRED' if so['limitations_expired'] else so['limitations_deadline'][:7]:>7}  "
+            f"{p.get('prop_address_one') or p.get('legal_desc_s', '')[:40]}, {p.get('prop_city', '')}"
+        )
+    return "\n".join(out)
 
 
 def diff_snapshot(props: list[dict], path) -> str:
@@ -104,6 +149,9 @@ def main() -> int:
     ap.add_argument("--no-dcad", action="store_true",
                     help="skip the DCAD appraisal-roll enrichment (land size, "
                          "exemptions, current market value, owner)")
+    ap.add_argument("--struck-off", action="store_true",
+                    help="print the taxing units' resale inventory (§34.05) "
+                         "ranked by whether the redemption clock has run out")
     args = ap.parse_args()
 
     config.DATA_DIR.mkdir(parents=True, exist_ok=True)
@@ -131,6 +179,9 @@ def main() -> int:
     print(f"\n{changes}\n")
     print(f"Report : {html_path}")
     print(f"CSV    : {csv_path}")
+    if args.struck_off:
+        print("\n" + struck_off_shortlist(analyzed))
+
     top = [p for p in analyzed if p["score"] >= 70][:10]
     if top:
         print("\nTop candidates:")
