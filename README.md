@@ -113,6 +113,24 @@ the taxing unit's **deed was filed**, some weeks later. Every deadline the tool
 prints is therefore an *earliest* estimate — confirm the recorded deed date in
 the county deed records before relying on an "EXPIRED" answer.
 
+## Re-slicing a run
+
+A full `run.py` takes twenty minutes because it fetches every detail record and
+merges the DCAD roll. `tools/shortlist.py` re-reads `data/properties.csv` in a
+second, so the buy-box screens can be argued with cheaply:
+
+```powershell
+python tools\shortlist.py                       # buildable vacant lots under the cap
+python tools\shortlist.py --struck-off          # county resale inventory (§34.05)
+python tools\shortlist.py --sale-date 2026-09-01
+python tools\shortlist.py --cap 75000 --any-class
+```
+
+It marks each ZIP with the vacant-lot saturation finding from
+[docs/LAND-MARKET.md](docs/LAND-MARKET.md) §3 — `*` scarce enough to resell,
+`!` already saturated — and drops slivers and the disqualifying title flags
+unless `--keep-flagged` is passed.
+
 ## Reading the research
 
 `docs/PROPERTY-TYPES.md` (what to buy) and `docs/LAND-MARKET.md` (who buys it
