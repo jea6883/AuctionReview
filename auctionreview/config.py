@@ -75,7 +75,8 @@ DCAD_VALUE_DIVERGENCE = float(os.environ.get("AR_DCAD_VALUE_DIVERGENCE", "1.5"))
 # --- Struck-off / county resale inventory (Tex. Tax Code §34.05) --------------
 # Property that drew no bid at auction is struck off to the taxing units and
 # resold later by private or sealed bid, negotiated rather than auctioned.
-STRUCK_OFF_CONTACT = "Dallas County Public Works, Property Division — 214-653-7151"
+STRUCK_OFF_CONTACT = ("Dallas County Public Works, Property Division — 214-653-6400 "
+                      "(county resale FAQ; 214-653-7151 also listed elsewhere)")
 # Opening-offer anchor, as a fraction of current CAD market value. ASSUMPTION,
 # NOT A RULE: §34.05(i) sets no floor on a resale price, it only requires the
 # taxing units to consent. Tune this from what offers actually get accepted.

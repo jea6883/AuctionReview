@@ -616,8 +616,11 @@ def build_checklist(prop: dict, metrics: dict, flags: list[dict], redemption: di
     ]
     if prop.get("sale_type") == "STRUCK OFF":
         items.append({"section": "Process", "status": "manual",
-                      "text": "Struck-off property: submit a resale offer (can be below judgment amount) — "
-                              "Dallas County Public Works Property Division (214) 653-7151"})
+                      "text": "Struck-off property: submit a sealed resale offer under §34.05(i) "
+                              "(can be below the judgment amount) — "
+                              "Dallas County Public Works Property Division, (214) 653-6400. "
+                              "Ask the taxing entities and the city for surviving liens first: "
+                              "the county's resale FAQ makes that the buyer's sole obligation"})
     # Stable sort keeps each section contiguous for the report's grouped list,
     # regardless of the order optional items were appended in.
     order = {"Valuation": 0, "Physical": 1, "Legal & Title": 2,

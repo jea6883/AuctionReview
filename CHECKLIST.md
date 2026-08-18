@@ -46,7 +46,9 @@ to any Texas tax-foreclosure sale.
   until a RentCast/MLS number replaces it)
 - 👤 Insurance quote — vacant/tax-sale properties need specialty carriers
 - 👤 If struck-off: resale offers below the judgment amount are negotiable with
-  the taxing units (Dallas County Public Works Property Division, 214-653-7151)
+  the taxing units (Dallas County Public Works Property Division, 214-653-6400).
+  ⚠️ The county's resale FAQ makes lien research **the buyer's sole obligation**,
+  and the conveyance is a **quitclaim deed** — see `docs/PROPERTY-TYPES.md` §12
 
 ## 4. Title & liens — what survives the sale?
 
