@@ -113,6 +113,23 @@ the taxing unit's **deed was filed**, some weeks later. Every deadline the tool
 prints is therefore an *earliest* estimate — confirm the recorded deed date in
 the county deed records before relying on an "EXPIRED" answer.
 
+## Reading the research
+
+`docs/PROPERTY-TYPES.md` (what to buy) and `docs/LAND-MARKET.md` (who buys it
+back) are long and cross-referenced, and every claim in them carries a
+provenance tag — statute text, official document, published statistic, asking
+price, commentary, or unverified. Raw Markdown buries that distinction, which
+is the most important thing on the page.
+
+```powershell
+& "$env:LOCALAPPDATA\Programs\Python\Python312\python.exe" tools\render_docs.py
+```
+
+Renders both into one page at `data/field-guide.html` — contents rail, the
+provenance tags as labelled chips with a key, and the verbatim statute quotes
+set apart from the summary around them. Re-run it after editing either
+document. `-o` writes somewhere else.
+
 ## Autonomous monthly runs
 
 Dallas sales happen the **first Tuesday of each month** (online at
